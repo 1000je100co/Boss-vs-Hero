@@ -15,6 +15,7 @@ input{width:150px;text-align:center}
 .pad{position:absolute;bottom:calc(20px + env(safe-area-inset-bottom));border-radius:50%;width:84px;height:84px;display:flex;align-items:center;justify-content:center;background:#f1ead833;border:2px solid #f1ead888;font-weight:700;z-index:1}
 #atk{right:calc(20px + env(safe-area-inset-right))}
 #skill{right:calc(116px + env(safe-area-inset-right))}
+#leave{position:absolute;z-index:3;left:calc(8px + env(safe-area-inset-left));top:calc(8px + env(safe-area-inset-top));font-size:13px;padding:7px 10px;display:none}
 .pad.on{border-color:#e9b44c;transform:scale(.92)}
 .pad{flex-direction:column;font-size:15px;touch-action:none;background:conic-gradient(#000a var(--cd,0%),#f1ead833 0)}
 .pad small{font-size:17px;color:#ffd36b}
@@ -27,6 +28,7 @@ input{width:150px;text-align:center}
 #dash,#meteor{margin-bottom:78px}}
 </style>
 <canvas id="c"></canvas>
+<button id="leave">방 나가기</button>
 <div class="pad" id="atk"></div><div class="pad" id="skill"></div><div class="pad" id="dash"></div><div class="pad" id="meteor"></div>
 <div id="menu">
   <h1>보스 vs 영웅</h1>
@@ -40,10 +42,10 @@ const input = { x: 0, y: 0 };
 const IDS = ['atk', 'skill', 'dash', 'meteor'];
 const NAMES = { hero: { atk: '베기', skill: '구르기' }, boss: { atk: '내려찍기', skill: '충격파', dash: '돌진', meteor: '유성' } };
 const MAX = { hero: { atk: .45, skill: 1.6 }, boss: { atk: 1.1, skill: 5, dash: 6, meteor: 9 } };
-let parts = [], shake = 0, waiting = false, paused = false, pos = null, last = 0;
+let ping = 0, parts = [], shake = 0, waiting = false, paused = false, pos = null, last = 0;
 let seatInfo = null;
 try { seatInfo = JSON.parse(sessionStorage.getItem('seat')); } catch {}
-function remember(v) { seatInfo = v; try { sessionStorage.setItem('seat', JSON.stringify(v)); } catch {} }
+function remember(v) { seatInfo = v; const lv = document.querySelector('#leave'); lv.style.display = v ? 'block' : 'none'; lv.textContent = '방 나가기'; try { sessionStorage.setItem('seat', JSON.stringify(v)); } catch {} }
 let ws, role, g, stick = null;
 const send = m => ws && ws.readyState === 1 && ws.send(JSON.stringify(m));
 const lobby = on => document.querySelectorAll('.lobby').forEach(e => e.style.display = on ? '' : 'none');
@@ -53,6 +55,7 @@ function connect() {
   ws.onopen = () => seatInfo && send({ t: 'back', ...seatInfo });
   ws.onmessage = e => {
     const m = JSON.parse(e.data);
+    if (m.t === 'pong') { ping = Math.round(performance.now() - m.ts); return; }
     if (m.t === 'joined') {
       role = m.role; lobby(false); remember({ code: m.code, token: m.token });
       $('#msg').textContent = '방 코드 ' + m.code + ' · 상대를 기다리는 중';
@@ -61,7 +64,7 @@ function connect() {
         $('#' + id).style.display = n ? '' : 'none';
         $('#' + id).innerHTML = n ? n + '<small></small>' : '';
       }
-    } else if (m.t === 'state') { fx(g, m.g); g = m.g; waiting = m.waiting; paused = m.paused; cooldowns(); $('#menu').style.display = 'none'; }
+    } else if (m.t === 'state') { if (!seatInfo) return; fx(g, m.g); g = m.g; waiting = m.waiting; paused = m.paused; cooldowns(); $('#menu').style.display = 'none'; }
     else if (m.t === 'error') $('#msg').textContent = m.msg;
     else if (m.t === 'left') { remember(null); reset('방이 닫혔어. 새 방을 만들어 줘.'); }
   };
@@ -69,6 +72,21 @@ function connect() {
 }
 function reset(msg) { g = null; pos = null; $('#menu').style.display = ''; lobby(!seatInfo); $('#msg').textContent = msg; }
 connect();
+if (seatInfo) remember(seatInfo);
+// 실수 방지: 2초 안에 두 번 눌러야 나감
+let leaveTimer;
+$('#leave').onclick = () => {
+  const b = $('#leave');
+  if (b.textContent === '방 나가기') {
+    b.textContent = '한 번 더 누르면 나가기';
+    leaveTimer = setTimeout(() => b.textContent = '방 나가기', 2000);
+    return;
+  }
+  clearTimeout(leaveTimer);
+  send({ t: 'leave' }); remember(null); stick = null; input.x = input.y = 0;
+  IDS.forEach(id => $('#' + id).style.display = 'none');
+  reset('방에서 나왔어.');
+};
 document.querySelectorAll('[data-role]').forEach(b => b.onclick = () => send({ t: 'create', role: b.dataset.role }));
 $('#join').onclick = () => send({ t: 'join', code: $('#code').value });
 setInterval(() => g && send({ t: 'move', ...input }), 33);
@@ -112,9 +130,33 @@ for (const id of IDS) {
   el.onpointerup = el.onpointercancel = el.onlostpointercapture = set(false);
   el.oncontextmenu = e => e.preventDefault();
 }
+setInterval(() => send({ t: 'ping', ts: performance.now() }), 1500);
+// PC 조작: WASD·방향키 이동, J(스페이스) K L ; 스킬, Enter 다시 하기
+const KEY = { KeyJ: 'atk', Space: 'atk', KeyK: 'skill', KeyL: 'dash', Semicolon: 'meteor' };
+const DIR = { KeyW: [0, -1], ArrowUp: [0, -1], KeyS: [0, 1], ArrowDown: [0, 1], KeyA: [-1, 0], ArrowLeft: [-1, 0], KeyD: [1, 0], ArrowRight: [1, 0] };
+const keys = new Set();
+function onKey(e, down) {
+  if (!g || !(DIR[e.code] || KEY[e.code] || e.code === 'Enter')) return;
+  e.preventDefault();
+  if (e.repeat) return;
+  if (e.code === 'Enter') { if (down && g.winner) send({ t: 'again' }); return; }
+  if (KEY[e.code]) {
+    $('#' + KEY[e.code]).classList.toggle('on', down);
+    return send({ t: 'btn', k: KEY[e.code], down });
+  }
+  down ? keys.add(e.code) : keys.delete(e.code);
+  input.x = input.y = 0;
+  for (const k of keys) { input.x += DIR[k][0]; input.y += DIR[k][1]; }
+  input.x = Math.sign(input.x); input.y = Math.sign(input.y);
+  send({ t: 'move', ...input });
+}
+addEventListener('keydown', e => onKey(e, true));
+addEventListener('keyup', e => onKey(e, false));
 const stop = () => {
+  keys.clear();
   stick = null; input.x = input.y = 0;
-  IDS.forEach(k => send({ t: 'btn', k, down: false }));
+  send({ t: 'move', ...input });
+  IDS.forEach(k => { $('#' + k).classList.remove('on'); send({ t: 'btn', k, down: false }); });
 };
 addEventListener('blur', stop);
 document.addEventListener('visibilitychange', () => document.hidden && stop());
@@ -129,9 +171,10 @@ c.onpointermove = e => {
   let dx = (e.clientX - stick.x) / 50, dy = (e.clientY - stick.y) / 50;
   const l = Math.max(1, Math.hypot(dx, dy));
   input.x = stick.dx = dx / l; input.y = stick.dy = dy / l;
+  send({ t: 'move', ...input });
 };
 c.onpointerup = c.onpointercancel = e => {
-  if (stick && e.pointerId === stick.id) { stick = null; input.x = input.y = 0; }
+  if (stick && e.pointerId === stick.id) { stick = null; input.x = input.y = 0; send({ t: 'move', ...input }); }
 };
 
 const circle = (px, py, r, color) => { x.fillStyle = color; x.beginPath(); x.arc(px, py, r, 0, 7); x.fill(); };
@@ -147,6 +190,7 @@ function draw(now = 0) {
   // 버튼 자리를 빼고 맵을 배치: 가로는 오른쪽, 세로는 아래
   const wide = w > h, aw = wide ? w - (h < 500 ? 172 : 212) : w, ah = wide ? h : h - 220;
   const s = Math.min(aw / 800, ah / 540);
+  text('지연 ' + ping + 'ms' + (matchMedia('(pointer:fine)').matches ? '   이동 WASD, 스킬 J K L ;' : ''), w / 2, h - 6, 13);
   x.save(); x.translate((aw - 800 * s) / 2, (ah - 540 * s) / 2); x.scale(s, s);
   [['hero', 0, '#5cc8e8', '영웅'], ['boss', 410, '#e0564b', '드래곤']].forEach(([k, px, col, name]) => {
     x.fillStyle = '#0006'; x.fillRect(px, 6, 390, 24);
@@ -164,7 +208,18 @@ function draw(now = 0) {
   }
   if (!pos) pos = { hero: { x: g.hero.x, y: g.hero.y }, boss: { x: g.boss.x, y: g.boss.y } };
   const ease = 1 - Math.exp(-dt * 25);
-  for (const k in pos) { pos[k].x += (g[k].x - pos[k].x) * ease; pos[k].y += (g[k].y - pos[k].y) * ease; }
+  for (const k in pos) {
+    const p = pos[k], me = g[k], l = Math.max(1, Math.hypot(input.x, input.y));
+    // 내 캐릭터는 서버 응답을 기다리지 않고 먼저 움직인 뒤 천천히 맞춤
+    const predict = k === role && !paused && !g.winner && !(me.roll > 0 || me.wind > 0 || me.rush > 0);
+    if (predict) {
+      const v = (k === 'hero' ? 210 : 105) * dt / l;
+      p.x = Math.max(me.r, Math.min(800 - me.r, p.x + input.x * v));
+      p.y = Math.max(me.r, Math.min(500 - me.r, p.y + input.y * v));
+    }
+    const far = Math.hypot(me.x - p.x, me.y - p.y) > 90, f = far ? 1 : predict ? 1 - Math.exp(-dt * 6) : ease;
+    p.x += (me.x - p.x) * f; p.y += (me.y - p.y) * f;
+  }
   const a = { ...g.hero, ...pos.hero }, b = { ...g.boss, ...pos.boss };
   if (b.wind > 0) {
     x.strokeStyle = '#e0564b55'; x.lineWidth = b.r * 2;
