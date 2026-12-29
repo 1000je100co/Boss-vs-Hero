@@ -93,7 +93,13 @@ wss.on('connection', ws => {
   ws.on('message', raw => {
     let m; try { m = JSON.parse(raw); } catch { return; }
     if (!m) return;
+    if (m.t === 'ping') return send(ws, { t: 'pong', ts: +m.ts });
     const room = rooms.get(ws.code);
+    if (m.t === 'leave' && room) {
+      rooms.delete(ws.code);
+      for (const p of Object.values(room.players)) { if (p !== ws) send(p, { t: 'left' }); p.code = null; }
+      return;
+    }
     if (m.t === 'create' && !room) {
       if (!KEYS.hasOwnProperty(m.role)) return;
       let code; do code = String(Math.floor(1000 + Math.random() * 9000)); while (rooms.has(code));
