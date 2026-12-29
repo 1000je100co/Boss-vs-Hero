@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>보스 vs 영웅</title>
+<style>
+*{box-sizing:border-box;margin:0;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+body{background:#1d2433;color:#f1ead8;font-family:system-ui,sans-serif;overflow:hidden;touch-action:none;position:fixed;inset:0}
+canvas{position:absolute;inset:0;width:100%;height:100%}
+#menu{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:#1d2433;z-index:2;text-align:center;padding:16px}
+button,input{font:700 18px system-ui;padding:12px 20px;border:0;border-radius:8px}
+button{background:#e9b44c;color:#1d2433}
+input{width:150px;text-align:center}
+.row{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
+.pad{position:absolute;bottom:calc(20px + env(safe-area-inset-bottom));border-radius:50%;width:84px;height:84px;display:flex;align-items:center;justify-content:center;background:#f1ead833;border:2px solid #f1ead888;font-weight:700;z-index:1}
+#atk{right:calc(20px + env(safe-area-inset-right))}
+#skill{right:calc(116px + env(safe-area-inset-right))}
+.pad.on{background:#e9b44caa}
+</style>
+<canvas id="c"></canvas>
+<div class="pad" id="atk"></div><div class="pad" id="skill"></div>
+<div id="menu">
+  <h1>보스 vs 영웅</h1>
+  <p id="msg">한 명이 방을 만들고, 다른 한 명은 코드로 들어와.</p>
+  <div class="row lobby"><button data-role="hero">영웅으로 방 만들기</button><button data-role="boss">보스로 방 만들기</button></div>
+  <div class="row lobby"><input id="code" inputmode="numeric" maxlength="4" placeholder="방 코드"><button id="join">들어가기</button></div>
+</div>
+<script>
+const $ = s => document.querySelector(s), c = $('#c'), x = c.getContext('2d');
+const input = { x: 0, y: 0, atk: false, skill: false };
+let ws, role, g, stick = null;
+const send = m => ws && ws.readyState === 1 && ws.send(JSON.stringify(m));
+const lobby = on => document.querySelectorAll('.lobby').forEach(e => e.style.display = on ? '' : 'none');
+
+function connect() {
+  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host);
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if (m.t === 'joined') {
+      role = m.role; lobby(false);
+      $('#msg').textContent = '방 코드 ' + m.code + ' · 상대를 기다리는 중';
+      $('#atk').textContent = role === 'hero' ? '베기' : '내려찍기';
+      $('#skill').textContent = role === 'hero' ? '구르기' : '충격파';
+    } else if (m.t === 'state') { g = m.g; $('#menu').style.display = 'none'; }
+    else if (m.t === 'error') $('#msg').textContent = m.msg;
+    else if (m.t === 'left') reset('상대가 나갔어. 새 방을 만들어 줘.');
+  };
+  ws.onclose = () => { reset('연결이 끊겼어. 다시 연결하는 중이야.'); setTimeout(connect, 2000); };
+}
+function reset(msg) { g = null; $('#menu').style.display = ''; lobby(true); $('#msg').textContent = msg; }
+connect();
+document.querySelectorAll('[data-role]').forEach(b => b.onclick = () => send({ t: 'create', role: b.dataset.role }));
+$('#join').onclick = () => send({ t: 'join', code: $('#code').value });
+setInterval(() => g && send({ t: 'input', ...input }), 33);
+
+for (const id of ['atk', 'skill']) {
+  const el = $('#' + id);
+  const set = v => e => { e.preventDefault(); input[id] = v; el.classList.toggle('on', v); };
+  el.onpointerdown = set(true);
+  el.onpointerup = el.onpointercancel = el.onlostpointercapture = set(false);
+}
+c.onpointerdown = e => {
+  if (g && g.winner) return send({ t: 'again' });
+  if (stick || e.clientX > innerWidth / 2) return;
+  stick = { id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, dy: 0 };
+  c.setPointerCapture(e.pointerId);
+};
+c.onpointermove = e => {
+  if (!stick || e.pointerId !== stick.id) return;
+  let dx = (e.clientX - stick.x) / 50, dy = (e.clientY - stick.y) / 50;
+  const l = Math.max(1, Math.hypot(dx, dy));
+  input.x = stick.dx = dx / l; input.y = stick.dy = dy / l;
+};
+c.onpointerup = c.onpointercancel = e => {
+  if (stick && e.pointerId === stick.id) { stick = null; input.x = input.y = 0; }
+};
+
+const circle = (px, py, r, color) => { x.fillStyle = color; x.beginPath(); x.arc(px, py, r, 0, 7); x.fill(); };
+const text = (s, px, py, size) => { x.fillStyle = '#f1ead8'; x.font = '700 ' + size + 'px system-ui'; x.textAlign = 'center'; x.fillText(s, px, py); };
+
+function draw() {
+  requestAnimationFrame(draw);
+  const d = devicePixelRatio || 1, w = innerWidth, h = innerHeight;
+  if (c.width !== w * d || c.height !== h * d) { c.width = w * d; c.height = h * d; }
+  x.setTransform(d, 0, 0, d, 0, 0); x.clearRect(0, 0, w, h);
+  if (!g) return;
+  const s = Math.min(w / 800, h / 540);
+  x.save(); x.translate((w - 800 * s) / 2, (h - 540 * s) / 2); x.scale(s, s);
+  [['hero', 0, '#5cc8e8', '영웅'], ['boss', 410, '#e0564b', '드래곤']].forEach(([k, px, col, name]) => {
+    x.fillStyle = '#0006'; x.fillRect(px, 6, 390, 24);
+    x.fillStyle = col; x.fillRect(px, 6, 390 * g[k].hp / g[k].max, 24);
+    text(name + (k === role ? ' (나)' : ''), px + 195, 24, 16);
+  });
+  x.translate(0, 40);
+  x.fillStyle = '#3b4a3f'; x.fillRect(0, 0, 800, 500);
+  x.beginPath(); x.rect(0, 0, 800, 500); x.clip();
+  for (const z of g.zones) circle(z.x, z.y, z.r, z.t > 0 ? '#e0564b55' : '#ffd36bcc');
+  const { hero: a, boss: b } = g;
+  circle(b.x, b.y, b.r, '#a5362f');
+  circle(b.x + b.fx * 30, b.y + b.fy * 30, 18, '#e0564b');
+  if (a.swing > 0) {
+    const t = Math.atan2(a.fy, a.fx);
+    x.strokeStyle = '#fff'; x.lineWidth = 8; x.beginPath(); x.arc(a.x, a.y, 40, t - 1, t + 1); x.stroke();
+  }
+  circle(a.x, a.y, a.r, a.roll > 0 ? '#5cc8e866' : '#5cc8e8');
+  circle(a.x + a.fx * 10, a.y + a.fy * 10, 5, '#f1ead8');
+  if (g.winner) {
+    x.fillStyle = '#000a'; x.fillRect(0, 0, 800, 500);
+    text(g.winner === role ? '이겼다!' : '졌다', 400, 240, 60);
+    text('화면을 누르면 다시 하기 (둘 다 눌러야 시작)', 400, 300, 22);
+  }
+  x.restore();
+  if (stick) { circle(stick.x, stick.y, 55, '#f1ead822'); circle(stick.x + stick.dx * 40, stick.y + stick.dy * 40, 24, '#f1ead888'); }
+}
+draw();
+</script>
