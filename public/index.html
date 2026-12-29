@@ -18,6 +18,7 @@ input{width:150px;text-align:center}
 #leave{position:absolute;z-index:3;left:calc(8px + env(safe-area-inset-left));top:calc(8px + env(safe-area-inset-top));font-size:13px;padding:7px 10px;display:none}
 .pad.on{border-color:#e9b44c;transform:scale(.92)}
 .pad{flex-direction:column;font-size:15px;touch-action:none;background:conic-gradient(#000a var(--cd,0%),#f1ead833 0)}
+.pad kbd{font:700 11px system-ui;background:#1d2433;border:1px solid #f1ead888;border-radius:4px;padding:1px 6px;margin-top:2px}
 .pad small{font-size:17px;color:#ffd36b}
 #dash{right:calc(20px + env(safe-area-inset-right));margin-bottom:96px}
 #meteor{right:calc(116px + env(safe-area-inset-right));margin-bottom:96px}
@@ -41,7 +42,7 @@ const $ = s => document.querySelector(s), c = $('#c'), x = c.getContext('2d');
 const input = { x: 0, y: 0 };
 const IDS = ['atk', 'skill', 'dash', 'meteor'];
 const NAMES = { hero: { atk: '베기', skill: '구르기' }, boss: { atk: '내려찍기', skill: '충격파', dash: '돌진', meteor: '유성' } };
-const MAX = { hero: { atk: .45, skill: 1.6 }, boss: { atk: 1.1, skill: 5, dash: 6, meteor: 9 } };
+const MAX = { hero: { atk: .45, skill: 1.2 }, boss: { atk: 1.6, skill: 5, dash: 6, meteor: 9 } };
 let ping = 0, parts = [], shake = 0, waiting = false, paused = false, pos = null, last = 0;
 let seatInfo = null;
 try { seatInfo = JSON.parse(sessionStorage.getItem('seat')); } catch {}
@@ -62,7 +63,7 @@ function connect() {
       for (const id of IDS) {
         const n = NAMES[role][id];
         $('#' + id).style.display = n ? '' : 'none';
-        $('#' + id).innerHTML = n ? n + '<small></small>' : '';
+        $('#' + id).innerHTML = n ? n + '<kbd>' + { atk: 'J', skill: 'K', dash: 'L', meteor: ';' }[id] + '</kbd><small></small>' : '';
       }
     } else if (m.t === 'state') { if (!seatInfo) return; fx(g, m.g); g = m.g; waiting = m.waiting; paused = m.paused; cooldowns(); $('#menu').style.display = 'none'; }
     else if (m.t === 'error') $('#msg').textContent = m.msg;
@@ -232,7 +233,7 @@ function draw(now = 0) {
     x.strokeStyle = '#fff'; x.lineWidth = 8; x.beginPath(); x.arc(a.x, a.y, 40, t - 1, t + 1); x.stroke();
     x.strokeStyle = '#5cc8e877'; x.lineWidth = 18; x.beginPath(); x.arc(a.x, a.y, 52, t - 1.2, t + 1.2); x.stroke();
   }
-  circle(a.x, a.y, a.r, a.roll > 0 ? '#5cc8e866' : '#5cc8e8');
+  circle(a.x, a.y, a.r, a.roll > 0 || (a.inv > 0 && Math.floor(now / 80) % 2) ? '#5cc8e866' : '#5cc8e8');
   circle(a.x + a.fx * 10, a.y + a.fy * 10, 5, '#f1ead8');
   for (const p of parts) {
     p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt;
