@@ -14,7 +14,7 @@ const KEYS = { hero: ['atk', 'skill'], boss: ['atk', 'skill', 'dash', 'meteor'] 
 const CD = { hero: { atk: 0.45, skill: 1.6 }, boss: { atk: 1.1, skill: 5, dash: 6, meteor: 9 } };
 
 const unit = (x, y, r, hp, fx, role) => ({ x, y, r, hp, max: hp, fx, fy: 0, roll: 0, swing: 0, wind: 0, rush: 0, cd: Object.fromEntries(KEYS[role].map(k => [k, 0])) });
-const fresh = () => ({ hero: unit(150, 250, 16, 100, 1, 'hero'), boss: unit(650, 250, 42, 500, -1, 'boss'), zones: [], winner: null });
+const fresh = () => ({ hero: unit(150, 250, 16, 100, 1, 'hero'), boss: unit(650, 250, 42, 800, -1, 'boss'), zones: [], winner: null });
 const zone = (g, x, y, r, t, dmg, more) => g.zones.push({ x, y, r, t, max: t, dmg, ...more });
 
 function cast(g, role, key) {
@@ -26,7 +26,7 @@ function cast(g, role, key) {
     h.swing = 0.18;
     const dx = b.x - h.x, dy = b.y - h.y, d = Math.hypot(dx, dy) || 1;
     if (d < b.r + 55) { h.fx = dx / d; h.fy = dy / d; b.hp -= 14; }
-  } else if (key === 'atk') zone(g, h.x, h.y, 70, 0.8, 18);
+  } else if (key === 'atk') zone(g, h.x, h.y, 95, 0.65, 18);
   else if (key === 'skill') zone(g, b.x, b.y, 170, 1.0, 30, { follow: true });
   else if (key === 'dash') {
     const dx = h.x - b.x, dy = h.y - b.y, d = Math.hypot(dx, dy) || 1;
@@ -62,6 +62,14 @@ function step(room) {
     p.x = clamp(p.x + x * speed * DT, p.r, W - p.r);
     p.y = clamp(p.y + y * speed * DT, p.r, H - p.r);
   }
+  // 몸 충돌: 영웅을 드래곤 밖으로 밀어냄 (구르기 중에는 통과)
+  const dx = h.x - b.x, dy = h.y - b.y, d = Math.hypot(dx, dy) || 1, gap = h.r + b.r;
+  if (h.roll <= 0 && d < gap) {
+    h.x = clamp(b.x + dx / d * gap, h.r, W - h.r); h.y = clamp(b.y + dy / d * gap, h.r, H - h.r);
+    // 벽에 끼면 드래곤을 밀어냄
+    const ex = b.x - h.x, ey = b.y - h.y, e = Math.hypot(ex, ey) || 1;
+    if (e < gap - 1) { b.x = clamp(h.x + ex / e * gap, b.r, W - b.r); b.y = clamp(h.y + ey / e * gap, b.r, H - b.r); }
+  }
   for (const z of g.zones) {
     if (z.follow && z.t > 0) { z.x = b.x; z.y = b.y; }
     const before = z.t; z.t -= DT;
@@ -89,16 +97,19 @@ wss.on('connection', ws => {
     if (m.t === 'create' && !room) {
       if (!KEYS.hasOwnProperty(m.role)) return;
       let code; do code = String(Math.floor(1000 + Math.random() * 9000)); while (rooms.has(code));
-      rooms.set(code, { players: { [m.role]: ws } });
-      ws.code = code; ws.role = m.role;
-      send(ws, { t: 'joined', code, role: m.role });
+      const r = { players: {}, tokens: {}, emptyAt: {} };
+      rooms.set(code, r); seat(r, code, m.role, ws);
     } else if (m.t === 'join' && !room) {
       const r = rooms.get(String(m.code));
-      const role = r && ['hero', 'boss'].find(k => !r.players[k]);
+      const role = r && ['hero', 'boss'].find(k => !r.tokens[k]);
       if (!role) return send(ws, { t: 'error', msg: '방이 없거나 이미 꽉 찼어. 코드를 확인해 줘.' });
-      r.players[role] = ws; ws.code = String(m.code); ws.role = role;
-      start(r);
-      send(ws, { t: 'joined', code: ws.code, role });
+      start(r); seat(r, String(m.code), role, ws);
+    } else if (m.t === 'back' && !room) {
+      const r = rooms.get(String(m.code));
+      const role = r && ['hero', 'boss'].find(k => r.tokens[k] && r.tokens[k] === m.token);
+      if (!role) return send(ws, { t: 'left' });
+      if (r.players[role]) r.players[role].code = null;
+      seat(r, String(m.code), role, ws);
     } else if (!room || !room.g) return;
     else if (m.t === 'move') Object.assign(room.input[ws.role], { x: clamp(+m.x || 0, -1, 1), y: clamp(+m.y || 0, -1, 1) });
     else if (m.t === 'btn' && KEYS[ws.role].includes(m.k)) {
@@ -111,16 +122,29 @@ wss.on('connection', ws => {
   });
   ws.on('close', () => {
     const room = rooms.get(ws.code);
-    if (!room) return;
-    for (const p of Object.values(room.players)) if (p !== ws) { send(p, { t: 'left' }); p.code = null; }
-    rooms.delete(ws.code);
+    if (!room || room.players[ws.role] !== ws) return;
+    delete room.players[ws.role];
+    room.emptyAt[ws.role] = Date.now(); // 90초 동안 자리를 비워 둠
+    if (room.input) { room.input[ws.role] = idle(); room.queue[ws.role] = {}; }
   });
 });
 
+function seat(room, code, role, ws) {
+  room.tokens[role] = room.tokens[role] || require('crypto').randomUUID();
+  room.players[role] = ws; delete room.emptyAt[role];
+  ws.code = code; ws.role = role;
+  send(ws, { t: 'joined', code, role, token: room.tokens[role] });
+}
+
 setInterval(() => {
-  for (const room of rooms.values()) {
-    step(room);
-    if (room.g) for (const [role, p] of Object.entries(room.players)) send(p, { t: 'state', g: room.g, waiting: room.again.has(role) });
+  for (const [code, room] of rooms) {
+    if (Object.values(room.emptyAt).some(t => Date.now() - t > 90000)) {
+      Object.values(room.players).forEach(p => { send(p, { t: 'left' }); p.code = null; });
+      rooms.delete(code); continue;
+    }
+    const paused = Object.keys(room.players).length < 2;
+    if (!paused) step(room);
+    if (room.g) for (const [role, p] of Object.entries(room.players)) send(p, { t: 'state', g: room.g, paused, waiting: room.again.has(role) });
   }
 }, 1000 * DT);
 setInterval(() => wss.clients.forEach(ws => {
