@@ -15,6 +15,8 @@ input{width:150px;text-align:center}
 .pad{position:absolute;bottom:calc(20px + env(safe-area-inset-bottom));border-radius:50%;width:84px;height:84px;display:flex;align-items:center;justify-content:center;background:#f1ead833;border:2px solid #f1ead888;font-weight:700;z-index:1}
 #atk{right:calc(20px + env(safe-area-inset-right))}
 #skill{right:calc(116px + env(safe-area-inset-right))}
+#hatk{left:calc(20px + env(safe-area-inset-left))}
+#hskill{left:calc(116px + env(safe-area-inset-left))}
 #leave{position:absolute;z-index:3;left:calc(8px + env(safe-area-inset-left));top:calc(8px + env(safe-area-inset-top));font-size:13px;padding:7px 10px;display:none}
 .pad.on{border-color:#e9b44c;transform:scale(.92)}
 .pad{flex-direction:column;font-size:15px;touch-action:none;background:conic-gradient(#000a var(--cd,0%),#f1ead833 0)}
@@ -26,17 +28,21 @@ input{width:150px;text-align:center}
 .pad{width:68px;height:68px;font-size:13px}
 #atk,#dash{right:calc(12px + env(safe-area-inset-right))}
 #skill,#meteor{right:calc(90px + env(safe-area-inset-right))}
-#dash,#meteor{margin-bottom:78px}}
+#dash,#meteor{margin-bottom:78px}
+#hatk{left:calc(12px + env(safe-area-inset-left))}
+#hskill{left:calc(90px + env(safe-area-inset-left))}}
 </style>
 <canvas id="c"></canvas>
 <button id="leave">방 나가기</button>
-<div class="pad" id="atk"></div><div class="pad" id="skill"></div><div class="pad" id="dash"></div><div class="pad" id="meteor"></div>
+<div class="pad" id="hatk">베기<kbd>F</kbd><small></small></div><div class="pad" id="hskill">구르기<kbd>G</kbd><small></small></div><div class="pad" id="atk"></div><div class="pad" id="skill"></div><div class="pad" id="dash"></div><div class="pad" id="meteor"></div>
 <div id="menu">
   <h1>보스 vs 영웅</h1>
   <p id="msg">한 명이 방을 만들고, 다른 한 명은 코드로 들어와.</p>
   <div class="row lobby"><button data-role="hero">영웅으로 방 만들기</button><button data-role="boss">보스로 방 만들기</button></div>
+  <div class="row lobby"><button id="local">한 기기에서 1대1 (로컬)</button></div>
   <div class="row lobby"><input id="code" inputmode="numeric" maxlength="4" placeholder="방 코드"><button id="join">들어가기</button></div>
 </div>
+<script src="/game.js"></script>
 <script>
 const $ = s => document.querySelector(s), c = $('#c'), x = c.getContext('2d');
 const input = { x: 0, y: 0 };
@@ -50,6 +56,66 @@ function remember(v) { seatInfo = v; const lv = document.querySelector('#leave')
 let ws, role, g, stick = null;
 const send = m => ws && ws.readyState === 1 && ws.send(JSON.stringify(m));
 const lobby = on => document.querySelectorAll('.lobby').forEach(e => e.style.display = on ? '' : 'none');
+
+let local = null, timer, sticks = {}; // 로컬 대전 상태
+function localMove(who) {
+  const v = [0, 0];
+  for (const k of keys) { const d = LDIR[who][k]; if (d) { v[0] += d[0]; v[1] += d[1]; } }
+  const s = Object.values(sticks).find(t => t.who === who);
+  Object.assign(local.input[who], s ? { x: s.dx, y: s.dy } : { x: v[0], y: v[1] });
+}
+function press(who, k, down) {
+  local.input[who].held[k] = down;
+  if (down) local.queue[who][k] = .2;
+}
+function tick() {
+  if (document.hidden) return;
+  const old = JSON.parse(JSON.stringify(local.g));
+  Game.step(local); g = local.g; fx(old, g);
+  for (const [id, who, k] of [['hatk', 'hero', 'atk'], ['hskill', 'hero', 'skill'], ...IDS.map(k => [k, 'boss', k])]) {
+    const el = $('#' + id), left = g[who].cd[k];
+    el.style.setProperty('--cd', (left / MAX[who][k] * 100) + '%');
+    el.querySelector('small').textContent = left > 0 ? left.toFixed(1) : '';
+  }
+}
+function startLocal() {
+  local = {}; Game.start(local); g = local.g; role = null; pos = null; paused = false; parts = []; sticks = {}; stick = null; keys.clear();
+  $('#menu').style.display = 'none';
+  const label = { atk: '내려찍기<kbd>J</kbd>', skill: '충격파<kbd>K</kbd>', dash: '돌진<kbd>L</kbd>', meteor: '유성<kbd>;</kbd>' };
+  for (const id of IDS) { $('#' + id).innerHTML = label[id] + '<small></small>'; $('#' + id).style.display = ''; }
+  $('#hatk').style.display = $('#hskill').style.display = '';
+  $('#leave').style.display = 'block'; $('#leave').textContent = '방 나가기';
+  clearInterval(timer); timer = setInterval(tick, 1000 * Game.DT);
+}
+function endLocal() {
+  clearInterval(timer); local = null; sticks = {}; keys.clear();
+  for (const id of ['hatk', 'hskill', ...IDS]) $('#' + id).style.display = 'none';
+  $('#leave').style.display = 'none'; reset('한 명이 방을 만들고, 다른 한 명은 코드로 들어와.');
+}
+$('#hatk').style.display = $('#hskill').style.display = 'none';
+$('#local').onclick = startLocal;
+for (const [id, k] of [['hatk', 'atk'], ['hskill', 'skill']]) {
+  const el = $('#' + id);
+  const set = v => e => { e.preventDefault(); el.classList.toggle('on', v); if (local) press('hero', k, v); };
+  el.onpointerdown = set(true);
+  el.onpointerup = el.onpointercancel = el.onlostpointercapture = set(false);
+  el.oncontextmenu = e => e.preventDefault();
+}
+const LDIR = {
+  hero: { KeyW: [0, -1], KeyS: [0, 1], KeyA: [-1, 0], KeyD: [1, 0] },
+  boss: { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] }
+};
+const LKEY = { KeyF: ['hero', 'atk', 'hatk'], KeyG: ['hero', 'skill', 'hskill'], KeyJ: ['boss', 'atk', 'atk'], KeyK: ['boss', 'skill', 'skill'], KeyL: ['boss', 'dash', 'dash'], Semicolon: ['boss', 'meteor', 'meteor'] };
+function localKey(e, down) {
+  const mine = LKEY[e.code], dir = LDIR.hero[e.code] || LDIR.boss[e.code];
+  if (!mine && !dir && e.code !== 'Enter') return;
+  e.preventDefault();
+  if (e.repeat) return;
+  if (e.code === 'Enter') { if (down && g.winner) startLocal(); return; }
+  if (mine) { $('#' + mine[2]).classList.toggle('on', down); return press(mine[0], mine[1], down); }
+  down ? keys.add(e.code) : keys.delete(e.code);
+  localMove('hero'); localMove('boss');
+}
 
 function connect() {
   ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host);
@@ -69,7 +135,7 @@ function connect() {
     else if (m.t === 'error') $('#msg').textContent = m.msg;
     else if (m.t === 'left') { remember(null); reset('방이 닫혔어. 새 방을 만들어 줘.'); }
   };
-  ws.onclose = () => { reset('연결이 끊겼어. 다시 연결하는 중이야.'); setTimeout(connect, 2000); };
+  ws.onclose = () => { if (!local) reset('연결이 끊겼어. 다시 연결하는 중이야.'); setTimeout(connect, 2000); };
 }
 function reset(msg) { g = null; pos = null; $('#menu').style.display = ''; lobby(!seatInfo); $('#msg').textContent = msg; }
 connect();
@@ -84,6 +150,7 @@ $('#leave').onclick = () => {
     return;
   }
   clearTimeout(leaveTimer);
+  if (local) return endLocal();
   send({ t: 'leave' }); remember(null); stick = null; input.x = input.y = 0;
   IDS.forEach(id => $('#' + id).style.display = 'none');
   reset('방에서 나왔어.');
@@ -125,6 +192,7 @@ for (const id of IDS) {
     e.preventDefault();
     if (down === v) return;
     down = v; el.classList.toggle('on', v);
+    if (local) return press('boss', id, v);
     send({ t: 'btn', k: id, down: v }); // 누르는 즉시 전송 (이동과 별개)
   };
   el.onpointerdown = set(true);
@@ -137,6 +205,7 @@ const KEY = { KeyJ: 'atk', Space: 'atk', KeyK: 'skill', KeyL: 'dash', Semicolon:
 const DIR = { KeyW: [0, -1], ArrowUp: [0, -1], KeyS: [0, 1], ArrowDown: [0, 1], KeyA: [-1, 0], ArrowLeft: [-1, 0], KeyD: [1, 0], ArrowRight: [1, 0] };
 const keys = new Set();
 function onKey(e, down) {
+  if (local) return localKey(e, down);
   if (!g || !(DIR[e.code] || KEY[e.code] || e.code === 'Enter')) return;
   e.preventDefault();
   if (e.repeat) return;
@@ -155,6 +224,11 @@ addEventListener('keydown', e => onKey(e, true));
 addEventListener('keyup', e => onKey(e, false));
 const stop = () => {
   keys.clear();
+  if (local) {
+    sticks = {};
+    for (const who of ['hero', 'boss']) { local.input[who] = Game.idle(); local.queue[who] = {}; }
+    document.querySelectorAll('.pad').forEach(p => p.classList.remove('on'));
+  }
   stick = null; input.x = input.y = 0;
   send({ t: 'move', ...input });
   IDS.forEach(k => { $('#' + k).classList.remove('on'); send({ t: 'btn', k, down: false }); });
@@ -162,12 +236,26 @@ const stop = () => {
 addEventListener('blur', stop);
 document.addEventListener('visibilitychange', () => document.hidden && stop());
 c.onpointerdown = e => {
+  if (local) {
+    if (g.winner) return startLocal();
+    const who = e.clientX < innerWidth / 2 ? 'hero' : 'boss';
+    if (Object.values(sticks).some(t => t.who === who)) return;
+    sticks[e.pointerId] = { who, x: e.clientX, y: e.clientY, dx: 0, dy: 0 };
+    return c.setPointerCapture(e.pointerId);
+  }
   if (g && g.winner) return send({ t: 'again' });
   if (stick || e.clientX > innerWidth / 2) return;
   stick = { id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, dy: 0 };
   c.setPointerCapture(e.pointerId);
 };
 c.onpointermove = e => {
+  if (local) {
+    const t = sticks[e.pointerId];
+    if (!t) return;
+    const dx = (e.clientX - t.x) / 50, dy = (e.clientY - t.y) / 50, l = Math.max(1, Math.hypot(dx, dy));
+    t.dx = dx / l; t.dy = dy / l;
+    return localMove(t.who);
+  }
   if (!stick || e.pointerId !== stick.id) return;
   let dx = (e.clientX - stick.x) / 50, dy = (e.clientY - stick.y) / 50;
   const l = Math.max(1, Math.hypot(dx, dy));
@@ -175,6 +263,11 @@ c.onpointermove = e => {
   send({ t: 'move', ...input });
 };
 c.onpointerup = c.onpointercancel = e => {
+  if (local) {
+    const t = sticks[e.pointerId];
+    if (t) { delete sticks[e.pointerId]; localMove(t.who); }
+    return;
+  }
   if (stick && e.pointerId === stick.id) { stick = null; input.x = input.y = 0; send({ t: 'move', ...input }); }
 };
 
@@ -190,9 +283,10 @@ function draw(now = 0) {
   if (!g) return;
   // 버튼 자리를 빼고 맵을 배치: 가로는 오른쪽, 세로는 아래
   const wide = w > h, aw = wide ? w - (h < 500 ? 172 : 212) : w, ah = wide ? h : h - 220;
-  const s = Math.min(aw / 800, ah / 540);
-  text('지연 ' + ping + 'ms' + (matchMedia('(pointer:fine)').matches ? '   이동 WASD, 스킬 J K L ;' : ''), w / 2, h - 6, 13);
-  x.save(); x.translate((aw - 800 * s) / 2, (ah - 540 * s) / 2); x.scale(s, s);
+  const side = local && wide ? (h < 500 ? 172 : 212) : 0; // 로컬은 왼쪽에도 버튼 자리
+  const bw = local && wide ? w - side * 2 : aw, s = Math.min(bw / 800, ah / 540);
+  if (!local) text('지연 ' + ping + 'ms' + (matchMedia('(pointer:fine)').matches ? '   이동 WASD, 스킬 J K L ;' : ''), w / 2, h - 6, 13);
+  x.save(); x.translate(side + (bw - 800 * s) / 2, (ah - 540 * s) / 2); x.scale(s, s);
   [['hero', 0, '#5cc8e8', '영웅'], ['boss', 410, '#e0564b', '드래곤']].forEach(([k, px, col, name]) => {
     x.fillStyle = '#0006'; x.fillRect(px, 6, 390, 24);
     x.fillStyle = col; x.fillRect(px, 6, 390 * g[k].hp / g[k].max, 24);
@@ -243,10 +337,11 @@ function draw(now = 0) {
   if (paused && !g.winner) { x.fillStyle = '#000a'; x.fillRect(0, 0, 800, 500); text('상대 재접속을 기다리는 중', 400, 250, 32); }
   if (g.winner) {
     x.fillStyle = '#000a'; x.fillRect(0, 0, 800, 500);
-    text(g.winner === role ? '이겼다!' : '졌다', 400, 240, 60);
-    text(waiting ? '상대를 기다리는 중' : '화면을 누르면 다시 하기 (둘 다 눌러야 시작)', 400, 300, 22);
+    text(local ? (g.winner === 'hero' ? '영웅 승리!' : '드래곤 승리!') : g.winner === role ? '이겼다!' : '졌다', 400, 240, 60);
+    text(local ? '화면이나 Enter를 누르면 다시 하기' : waiting ? '상대를 기다리는 중' : '화면을 누르면 다시 하기 (둘 다 눌러야 시작)', 400, 300, 22);
   }
   x.restore();
+  for (const t of Object.values(sticks)) { circle(t.x, t.y, 55, '#f1ead822'); circle(t.x + t.dx * 40, t.y + t.dy * 40, 24, '#f1ead888'); }
   if (stick) { circle(stick.x, stick.y, 55, '#f1ead822'); circle(stick.x + stick.dx * 40, stick.y + stick.dy * 40, 24, '#f1ead888'); }
 }
 draw();
